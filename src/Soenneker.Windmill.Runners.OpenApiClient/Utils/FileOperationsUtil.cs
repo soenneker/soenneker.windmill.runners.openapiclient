@@ -7,8 +7,6 @@ using Soenneker.Utils.Dotnet.Abstract;
 using Soenneker.Utils.Environment;
 using System;
 using System.IO;
-using System.Text.Json;
-using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Soenneker.Extensions.ValueTask;
@@ -77,7 +75,6 @@ public sealed class FileOperationsUtil : IFileOperationsUtil
 
         await _yamlUtil.SaveAsJson(filePath, jsonFilePath, cancellationToken: cancellationToken);
         await _openApiFixer.Fix(jsonFilePath, fixedFilePath, cancellationToken);
-        await NormalizeFlowModuleTools(fixedFilePath, cancellationToken);
 
         await _kiotaUtil.EnsureInstalled(cancellationToken);
 
@@ -89,41 +86,6 @@ public sealed class FileOperationsUtil : IFileOperationsUtil
         await _openApiFixer.SanitizeGeneratedEnumMembers(srcDirectory, cancellationToken).NoSync();
 
         await BuildAndPush(gitDirectory, srcDirectory, cancellationToken).NoSync();
-    }
-
-    private async ValueTask NormalizeFlowModuleTools(string path, CancellationToken cancellationToken)
-    {
-        JsonNode document = JsonNode.Parse(await _fileUtil.Read(path, cancellationToken: cancellationToken))!;
-        JsonObject schemas = document["components"]!["schemas"]!.AsObject();
-        bool changed = false;
-        if (schemas["FlowModuleValueComposed"]?["oneOf"] is not JsonArray { Count: > 0 } variants)
-            return;
-
-        // Kiota cannot inherit from a union. Apply the tool fields to each module variant instead.
-        foreach (var (_, node) in schemas)
-        {
-            if (node is not JsonObject tool || tool["allOf"] is not JsonArray { Count: 1 } bases ||
-                bases[0]?["$ref"]?.ToString() != "#/components/schemas/FlowModuleValueComposed" ||
-                tool["properties"]?["tool_type"] == null)
-                continue;
-
-            var fields = new JsonObject();
-            foreach (string key in new[] { "type", "properties", "required" })
-            {
-                if (tool.Remove(key, out JsonNode? value))
-                    fields[key] = value;
-            }
-            var choices = new JsonArray();
-            foreach (JsonNode? variant in variants)
-                choices.Add((JsonNode)new JsonObject { ["allOf"] = new JsonArray(variant!.DeepClone(), fields.DeepClone()) });
-
-            tool.Remove("allOf");
-            tool["oneOf"] = choices;
-            changed = true;
-        }
-
-        if (changed)
-            await _fileUtil.Write(path, document.ToJsonString(new JsonSerializerOptions { WriteIndented = true }), cancellationToken: cancellationToken);
     }
 
     /// <summary>
